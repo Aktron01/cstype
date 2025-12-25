@@ -1,0 +1,829 @@
+-- Script Injector
+local function injectScript(scriptCode, scriptName)
+    local success, error = pcall(function()
+        loadstring(scriptCode)()
+    end)
+    
+    if success then
+        print("✅ Successfully injected: " .. scriptName)
+    else
+        warn("❌ Failed to inject " .. scriptName .. ": " .. tostring(error))
+    end
+    
+    return success
+end
+
+-- Your first script
+local script1 = [[
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- Fixed Mouse Lock Configuration
+local MouseLockConfig = {
+    Enabled = true,
+    AimKey = Enum.UserInputType.MouseButton1,
+    Smoothing = 0.3,
+    FOV = 80,
+    MaxDistance = 250,
+    AimPart = "Head",
+    UsePrediction = false,
+    PredictionAmount = 0.12,
+    CameraHeightOffset = 2, -- Camera is typically 2 studs above character
+    LockToCenter = true -- Lock to center of target instead of exact position
+}
+
+-- Storage
+local IsAiming = false
+local CurrentTarget = nil
+local LastScanTime = 0
+local ScanInterval = 0.1
+local PlayerCharacters = {}
+
+-- Function to update player characters cache
+local function updatePlayerCache()
+    PlayerCharacters = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health > 0 then
+                PlayerCharacters[player.Character] = true
+            end
+        end
+    end
+end
+
+-- Function to check if target is valid
+local function isValidTarget(targetModel)
+    if not targetModel or not targetModel.Parent then
+        return false
+    end
+    
+    local humanoid = targetModel:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then
+        return false
+    end
+    
+    local localChar = LocalPlayer.Character
+    if not localChar then
+        return false
+    end
+    
+    local localRoot = localChar:FindFirstChild("HumanoidRootPart")
+    local targetRoot = targetModel:FindFirstChild("HumanoidRootPart")
+    
+    if not localRoot or not targetRoot then
+        return false
+    end
+    
+    local distance = (localRoot.Position - targetRoot.Position).Magnitude
+    if distance > MouseLockConfig.MaxDistance then
+        return false
+    end
+    
+    return true
+end
+
+-- Fixed function to get target's aim position
+local function getAimPosition(targetModel)
+    local aimPart = targetModel:FindFirstChild(MouseLockConfig.AimPart)
+    if not aimPart then
+        return nil
+    end
+    
+    local aimPos = aimPart.Position
+    
+    -- Apply camera height offset to avoid looking at sky/ground
+    if MouseLockConfig.LockToCenter then
+        -- Get target's torso position for more stable aiming
+        local torso = targetModel:FindFirstChild("HumanoidRootPart") or targetModel:FindFirstChild("Torso")
+        if torso then
+            aimPos = torso.Position + Vector3.new(0, 2, 0) -- Aim at upper chest/neck area
+        else
+            aimPos = aimPos + Vector3.new(0, 1.5, 0) -- Offset from head
+        end
+    end
+    
+    if MouseLockConfig.UsePrediction then
+        local velocity = aimPart.Velocity or Vector3.new(0, 0, 0)
+        aimPos = aimPos + (velocity * MouseLockConfig.PredictionAmount)
+    end
+    
+    return aimPos
+end
+
+-- Function to check if target is within FOV
+local function isWithinFOV(targetModel)
+    local aimPos = getAimPosition(targetModel)
+    if not aimPos then
+        return false, 9999
+    end
+    
+    local screenPos, onScreen = Camera:WorldToScreenPoint(aimPos)
+    if not onScreen then
+        return false, 9999
+    end
+    
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local distanceToCenter = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+    
+    return distanceToCenter <= MouseLockConfig.FOV, distanceToCenter
+end
+
+-- Function to find best target
+local function findBestTarget()
+    if not MouseLockConfig.Enabled or not IsAiming then
+        return nil
+    end
+    
+    local bestTarget = nil
+    local bestDistance = 9999
+    
+    for character, _ in pairs(PlayerCharacters) do
+        if isValidTarget(character) then
+            local withinFOV, fovDistance = isWithinFOV(character)
+            
+            if withinFOV and fovDistance < bestDistance then
+                bestTarget = character
+                bestDistance = fovDistance
+            end
+        end
+    end
+    
+    return bestTarget
+end
+
+-- Fixed camera-based aim lock
+local function applyAimLock()
+    if not CurrentTarget then
+        return
+    end
+    
+    local aimPos = getAimPosition(CurrentTarget)
+    if not aimPos then
+        return
+    end
+    
+    local currentCFrame = Camera.CFrame
+    local cameraPos = currentCFrame.Position
+    
+    -- Calculate direction to target
+    local direction = (aimPos - cameraPos).Unit
+    
+    -- Create target CFrame looking at the target
+    local targetCFrame = CFrame.lookAt(cameraPos, cameraPos + direction)
+    
+    -- Apply smoothing
+    local smoothFactor = math.clamp(MouseLockConfig.Smoothing, 0.05, 0.8)
+    local smoothedCFrame = currentCFrame:Lerp(targetCFrame, 1 - smoothFactor)
+    
+    -- Apply the new camera CFrame
+    Camera.CFrame = smoothedCFrame
+end
+
+-- Alternative: Use humanoid camera offset for more natural aiming
+local function applyNaturalAimLock()
+    if not CurrentTarget then
+        return
+    end
+    
+    local aimPos = getAimPosition(CurrentTarget)
+    if not aimPos then
+        return
+    end
+    
+    local currentCFrame = Camera.CFrame
+    local cameraPos = currentCFrame.Position
+    
+    -- Get the local player's root part for natural camera height
+    local localRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if localRoot then
+        -- Use the camera's current position but adjust the look direction
+        local direction = (aimPos - cameraPos).Unit
+        
+        -- Create a CFrame that maintains camera position but looks at target
+        local targetCFrame = CFrame.new(cameraPos, cameraPos + direction)
+        
+        -- Apply smoothing
+        local smoothFactor = math.clamp(MouseLockConfig.Smoothing, 0.05, 0.8)
+        local smoothedCFrame = currentCFrame:Lerp(targetCFrame, 1 - smoothFactor)
+        
+        Camera.CFrame = smoothedCFrame
+    else
+        -- Fallback to basic method
+        applyAimLock()
+    end
+end
+
+-- Main update function
+local function updateMouseLock()
+    if not MouseLockConfig.Enabled or not IsAiming then
+        CurrentTarget = nil
+        return
+    end
+    
+    -- Update cache periodically
+    if tick() - LastScanTime > ScanInterval then
+        updatePlayerCache()
+        LastScanTime = tick()
+        
+        -- Find new target if we don't have one
+        if not CurrentTarget then
+            CurrentTarget = findBestTarget()
+            if CurrentTarget then
+                print("Locked: " .. CurrentTarget.Name)
+            end
+        end
+    end
+    
+    -- Validate current target
+    if CurrentTarget then
+        if not isValidTarget(CurrentTarget) then
+            CurrentTarget = nil
+            return
+        end
+        
+        -- Apply natural aim lock
+        applyNaturalAimLock()
+    end
+end
+
+-- Input handling
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.UserInputType == MouseLockConfig.AimKey then
+        IsAiming = true
+        updatePlayerCache()
+        LastScanTime = 0
+        print("Aim Lock: Activated - Hold RMB")
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if input.UserInputType == MouseLockConfig.AimKey then
+        IsAiming = false
+        CurrentTarget = nil
+        print("Aim Lock: Deactivated")
+    end
+end)
+
+-- Set up player connections
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function(character)
+        wait(1)
+        updatePlayerCache()
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    updatePlayerCache()
+end)
+
+LocalPlayer.CharacterAdded:Connect(function(character)
+    wait(1)
+    updatePlayerCache()
+end)
+
+-- Initialize cache
+updatePlayerCache()
+
+-- Main update loop
+RunService.RenderStepped:Connect(updateMouseLock)
+
+print("=== FIXED CAMERA LOCK SYSTEM LOADED ===")
+print("Hold RMB to lock camera to nearest target")
+print("Fixed: Camera should no longer look at sky/ground")
+
+-- Return control functions
+return {
+    Config = MouseLockConfig,
+    
+    -- Control functions
+    SetEnabled = function(state)
+        MouseLockConfig.Enabled = state
+        print("Aim Lock " .. (state and "ENABLED" or "DISABLED"))
+    end,
+    
+    SetSmoothing = function(value)
+        MouseLockConfig.Smoothing = math.clamp(value, 0.1, 0.9)
+        print("Smoothing set to: " .. MouseLockConfig.Smoothing)
+    end,
+    
+    SetFOV = function(value)
+        MouseLockConfig.FOV = math.clamp(value, 20, 150)
+        print("FOV set to: " .. MouseLockConfig.FOV)
+    end,
+    
+    SetMaxDistance = function(distance)
+        MouseLockConfig.MaxDistance = math.clamp(distance, 50, 500)
+        print("Max distance set to: " .. MouseLockConfig.MaxDistance)
+    end,
+    
+    SetAimPart = function(partName)
+        if partName == "Head" or partName == "HumanoidRootPart" or partName == "Torso" then
+            MouseLockConfig.AimPart = partName
+            print("Aim part set to: " .. partName)
+        else
+            print("Invalid aim part. Use 'Head', 'HumanoidRootPart', or 'Torso'")
+        end
+    end,
+    
+    SetLockMode = function(mode)
+        if mode == "center" then
+            MouseLockConfig.LockToCenter = true
+            print("Lock mode: CENTER (more stable)")
+        elseif mode == "exact" then
+            MouseLockConfig.LockToCenter = false
+            print("Lock mode: EXACT (direct part lock)")
+        else
+            print("Invalid mode. Use 'center' or 'exact'")
+        end
+    end,
+    
+    SetPrediction = function(state, amount)
+        MouseLockConfig.UsePrediction = state
+        if amount then
+            MouseLockConfig.PredictionAmount = math.clamp(amount, 0.05, 0.3)
+        end
+        print("Prediction " .. (state and "ENABLED" or "DISABLED"))
+    end,
+    
+    GetStatus = function()
+        return {
+            IsAiming = IsAiming,
+            CurrentTarget = CurrentTarget and CurrentTarget.Name or "None",
+            SystemEnabled = MouseLockConfig.Enabled,
+            Smoothing = MouseLockConfig.Smoothing,
+            FOV = MouseLockConfig.FOV,
+            MaxDistance = MouseLockConfig.MaxDistance,
+            LockMode = MouseLockConfig.LockToCenter and "CENTER" or "EXACT"
+        }
+    end,
+    
+    PrintStatus = function()
+        local status = GetStatus()
+        print("=== CAMERA LOCK STATUS ===")
+        print("System: " .. (status.SystemEnabled and "ENABLED" or "DISABLED"))
+        print("Aiming: " .. (status.IsAiming and "YES" or "NO"))
+        print("Target: " .. status.CurrentTarget)
+        print("Smoothing: " .. status.Smoothing)
+        print("FOV: " .. status.FOV)
+        print("Max Distance: " .. status.MaxDistance)
+        print("Lock Mode: " .. status.LockMode)
+        print("=========================")
+    end,
+    
+    -- Debug functions
+    DebugTarget = function()
+        updatePlayerCache()
+        local target = findBestTarget()
+        if target then
+            CurrentTarget = target
+            print("DEBUG: Locked target - " .. target.Name)
+        else
+            print("DEBUG: No target found")
+        end
+    end,
+    
+    -- Test different aiming methods
+    TestAimMethod1 = function()
+        print("Testing Center Lock (Torso area)...")
+        MouseLockConfig.LockToCenter = true
+        MouseLockConfig.AimPart = "HumanoidRootPart"
+    end,
+    
+    TestAimMethod2 = function()
+        print("Testing Head Lock...")
+        MouseLockConfig.LockToCenter = false
+        MouseLockConfig.AimPart = "Head"
+    end,
+    
+    TestAimMethod3 = function()
+        print("Testing Chest Lock with offset...")
+        MouseLockConfig.LockToCenter = true
+        MouseLockConfig.AimPart = "Head" -- But we'll use offset in getAimPosition
+    end,
+    
+    -- Manual target selection
+    LockToPlayer = function(playerName)
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Name == playerName and player.Character then
+                CurrentTarget = player.Character
+                print("Manually locked to: " .. playerName)
+                return true
+            end
+        end
+        print("Player not found: " .. playerName)
+        return false
+    end,
+    
+    ClearLock = function()
+        CurrentTarget = nil
+        print("Target lock cleared")
+    end,
+    
+    -- Refresh system
+    Refresh = function()
+        updatePlayerCache()
+        print("System refreshed")
+    end
+}
+]]
+
+-- Your second script (the chams system)
+local script2 = [[
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local LocalPlayer = Players.LocalPlayer
+
+-- Simple Chams Configuration
+local ChamsConfig = {
+    Enabled = true,
+    Color = Color3.fromRGB(255, 0, 0), -- Red for all players
+    FillTransparency = 0.7,
+    OutlineTransparency = 0.3,
+    MaxDistance = 500
+}
+
+-- Storage
+local PlayerChams = {}
+local LoadingMessages = {}
+
+-- Function to print loading messages
+local function printStep(message)
+    local msg = "[CHAMS] " .. message
+    print(msg)
+    table.insert(LoadingMessages, msg)
+end
+
+-- Function to check if a model is a player character
+local function isPlayerCharacter(model)
+    if not model:IsA("Model") then
+        return false
+    end
+    
+    -- Check if this is any player's character
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Character == model then
+            return true
+        end
+    end
+    
+    -- Check if it has humanoid and typical player parts
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    local head = model:FindFirstChild("Head")
+    local humanoidRootPart = model:FindFirstChild("HumanoidRootPart")
+    
+    if humanoid and head and humanoidRootPart then
+        return true
+    end
+    
+    return false
+end
+
+-- Function to check if model is within distance
+local function isWithinDistance(model)
+    if not ChamsConfig.MaxDistance then
+        return true
+    end
+    
+    local localChar = LocalPlayer.Character
+    if not localChar then
+        return false
+    end
+    
+    local localRoot = localChar:FindFirstChild("HumanoidRootPart") or localChar:FindFirstChild("Head")
+    local targetRoot = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+    
+    if not localRoot or not targetRoot then
+        return false
+    end
+    
+    local distance = (localRoot.Position - targetRoot.Position).Magnitude
+    return distance <= ChamsConfig.MaxDistance
+end
+
+-- Function to create Chams for a model
+local function createChams(model)
+    if PlayerChams[model] then
+        return PlayerChams[model]
+    end
+    
+    printStep("Creating Chams for: " .. model.Name)
+    
+    -- Create Highlight object
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "Chams_" .. model.Name
+    highlight.Adornee = model
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.FillTransparency = ChamsConfig.FillTransparency
+    highlight.OutlineTransparency = ChamsConfig.OutlineTransparency
+    highlight.FillColor = ChamsConfig.Color
+    highlight.OutlineColor = ChamsConfig.Color
+    highlight.Enabled = ChamsConfig.Enabled
+    highlight.Parent = model
+    
+    PlayerChams[model] = {
+        Highlight = highlight,
+        Model = model
+    }
+    
+    printStep("✓ Chams created for: " .. model.Name)
+    return PlayerChams[model]
+end
+
+-- Function to update Chams
+local function updateChams(model)
+    if not PlayerChams[model] or not ChamsConfig.Enabled then
+        return
+    end
+    
+    local chamsData = PlayerChams[model]
+    
+    -- Check if model still exists
+    if not model or not model.Parent then
+        removeChams(model)
+        return
+    end
+    
+    -- Check distance limit
+    if not isWithinDistance(model) then
+        chamsData.Highlight.Enabled = false
+        return
+    end
+    
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    
+    if humanoid then
+        -- Update based on health
+        local health = humanoid.Health
+        
+        if health <= 0 then
+            -- Dead - make chams faint
+            chamsData.Highlight.FillTransparency = 0.9
+            chamsData.Highlight.OutlineTransparency = 0.8
+        else
+            -- Alive - normal transparency
+            chamsData.Highlight.FillTransparency = ChamsConfig.FillTransparency
+            chamsData.Highlight.OutlineTransparency = ChamsConfig.OutlineTransparency
+            
+            -- Low health effect
+            local maxHealth = humanoid.MaxHealth
+            local healthPercent = health / maxHealth
+            
+            if healthPercent < 0.3 then
+                -- Low health - flashing effect
+                local pulse = math.sin(tick() * 8) * 0.3 + 0.7
+                chamsData.Highlight.FillColor = Color3.new(1, pulse, pulse)
+                chamsData.Highlight.OutlineColor = Color3.new(1, 0.5, 0.5)
+            else
+                -- Normal health
+                chamsData.Highlight.FillColor = ChamsConfig.Color
+                chamsData.Highlight.OutlineColor = ChamsConfig.Color
+            end
+        end
+        
+        chamsData.Highlight.Enabled = true
+    else
+        -- No humanoid - keep enabled with default color
+        chamsData.Highlight.Enabled = true
+        chamsData.Highlight.FillColor = ChamsConfig.Color
+        chamsData.Highlight.OutlineColor = ChamsConfig.Color
+    end
+end
+
+-- Function to remove Chams
+local function removeChams(model)
+    if PlayerChams[model] then
+        PlayerChams[model].Highlight:Destroy()
+        PlayerChams[model] = nil
+        printStep("Chams removed for: " .. model.Name)
+    end
+end
+
+-- Function to scan workspace for player characters
+local function scanWorkspace()
+    printStep("Scanning workspace for players...")
+    
+    local foundPlayers = 0
+    
+    -- Scan all models in workspace
+    for _, model in ipairs(Workspace:GetDescendants()) do
+        if model:IsA("Model") and isPlayerCharacter(model) then
+            if model ~= LocalPlayer.Character then -- Don't highlight self
+                createChams(model)
+                foundPlayers = foundPlayers + 1
+            end
+        end
+    end
+    
+    printStep("Found " .. foundPlayers .. " players")
+end
+
+-- Function to setup player connections
+local function setupPlayerConnections()
+    -- When a player joins, wait for their character
+    Players.PlayerAdded:Connect(function(player)
+        player.CharacterAdded:Connect(function(character)
+            wait(1) -- Wait for character to fully load
+            if character ~= LocalPlayer.Character then
+                printStep("Player character added: " .. player.Name)
+                createChams(character)
+            end
+        end)
+        
+        -- Handle character removal
+        player.CharacterRemoving:Connect(function(character)
+            printStep("Player character removed: " .. player.Name)
+            removeChams(character)
+        end)
+    end)
+    
+    -- Setup existing players
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            createChams(player.Character)
+        end
+        
+        player.CharacterAdded:Connect(function(character)
+            wait(1)
+            if character ~= LocalPlayer.Character then
+                printStep("Existing player character added: " .. player.Name)
+                createChams(character)
+            end
+        end)
+        
+        player.CharacterRemoving:Connect(function(character)
+            printStep("Existing player character removed: " .. player.Name)
+            removeChams(character)
+        end)
+    end
+end
+
+-- Function to setup workspace monitoring
+local function setupWorkspaceMonitoring()
+    -- Listen for new models in workspace
+    Workspace.DescendantAdded:Connect(function(descendant)
+        if descendant:IsA("Model") then
+            wait(0.5) -- Wait for model to load
+            
+            if isPlayerCharacter(descendant) and descendant ~= LocalPlayer.Character and not PlayerChams[descendant] then
+                printStep("New player detected: " .. descendant.Name)
+                createChams(descendant)
+            end
+        end
+    end)
+    
+    -- Listen for models being removed
+    Workspace.DescendantRemoving:Connect(function(descendant)
+        if descendant:IsA("Model") and PlayerChams[descendant] then
+            printStep("Player removed: " .. descendant.Name)
+            removeChams(descendant)
+        end
+    end)
+end
+
+-- Function to initialize the Chams system
+local function initializeChams()
+    printStep("=== SIMPLE CHAMS SYSTEM ===")
+    printStep("Local Player: " .. LocalPlayer.Name)
+    
+    -- Clear existing Chams
+    for model, chamsData in pairs(PlayerChams) do
+        chamsData.Highlight:Destroy()
+    end
+    PlayerChams = {}
+    
+    -- Setup systems
+    setupPlayerConnections()
+    setupWorkspaceMonitoring()
+    scanWorkspace()
+    
+    printStep("Simple Chams system initialized!")
+    printStep("=== SYSTEM READY ===")
+end
+
+-- Update all Chams in a loop
+RunService.Heartbeat:Connect(function()
+    for model, chamsData in pairs(PlayerChams) do
+        pcall(function()
+            updateChams(model)
+        end)
+    end
+end)
+
+-- Auto-refresh when local player respawns
+LocalPlayer.CharacterAdded:Connect(function()
+    wait(3)
+    printStep("Player respawned - refreshing Chams...")
+end)
+
+-- Initialize the system
+wait(2)
+initializeChams()
+
+-- Return control functions
+return {
+    Config = ChamsConfig,
+    
+    -- Control functions
+    SetEnabled = function(state)
+        ChamsConfig.Enabled = state
+        for _, chamsData in pairs(PlayerChams) do
+            chamsData.Highlight.Enabled = state
+        end
+        printStep("Chams " .. (state and "ENABLED" or "DISABLED"))
+    end,
+    
+    SetColor = function(color)
+        ChamsConfig.Color = color
+        for _, chamsData in pairs(PlayerChams) do
+            chamsData.Highlight.FillColor = color
+            chamsData.Highlight.OutlineColor = color
+        end
+        printStep("Color updated")
+    end,
+    
+    SetMaxDistance = function(distance)
+        ChamsConfig.MaxDistance = distance
+        printStep("Max distance set to: " .. distance .. " studs")
+    end,
+    
+    SetTransparency = function(fillTrans, outlineTrans)
+        ChamsConfig.FillTransparency = fillTrans
+        ChamsConfig.OutlineTransparency = outlineTrans
+        
+        for _, chamsData in pairs(PlayerChams) do
+            chamsData.Highlight.FillTransparency = fillTrans
+            chamsData.Highlight.OutlineTransparency = outlineTrans
+        end
+        printStep("Transparency updated: Fill=" .. fillTrans .. ", Outline=" .. outlineTrans)
+    end,
+    
+    Refresh = function()
+        printStep("Manual refresh requested...")
+        initializeChams()
+    end,
+    
+    GetStatus = function()
+        local active = 0
+        for _, chamsData in pairs(PlayerChams) do
+            if chamsData.Highlight.Enabled then
+                active = active + 1
+            end
+        end
+        
+        return {
+            TotalChams = active,
+            SystemEnabled = ChamsConfig.Enabled,
+            LoadingMessages = LoadingMessages
+        }
+    end,
+    
+    PrintStatus = function()
+        local status = GetStatus()
+        printStep("=== SYSTEM STATUS ===")
+        printStep("Active Chams: " .. status.TotalChams)
+        printStep("System Enabled: " .. tostring(status.SystemEnabled))
+        printStep("Max Distance: " .. (ChamsConfig.MaxDistance or "None"))
+        printStep("====================")
+    end,
+    
+    -- Debug function to see all current chams
+    DebugChams = function()
+        printStep("=== DEBUG CHAMS ===")
+        for model, chamsData in pairs(PlayerChams) do
+            local enabled = chamsData.Highlight.Enabled
+            printStep(model.Name .. " - Enabled: " .. tostring(enabled))
+        end
+        printStep("===================")
+    end
+}
+]]
+
+-- Main injection sequence
+print("🚀 Starting script injection...")
+
+-- Inject first script
+wait(1)
+local success1 = injectScript(script1, "FixedLock Configuration")
+
+-- Wait a moment then inject second script
+wait(2)
+local success2 = injectScript(script2, "Chams System")
+
+-- Final status
+if success1 and success2 then
+    print("🎉 All scripts injected successfully!")
+else
+    print("⚠️ Some scripts may have failed to inject properly")
+end
+
+print("📊 Injection Summary:")
+print("   Script 1 (FixedLock): " .. (success1 and "✅ Success" or "❌ Failed"))
+print("   Script 2 (Chams): " .. (success2 and "✅ Success" or "❌ Failed"))
